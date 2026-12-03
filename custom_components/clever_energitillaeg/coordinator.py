@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .api import EnergiDataServiceApi, PriceApiError
+from .archive import MonthArchive
 from .calc import MonthResult, calculate, month_of, next_month, previous_month
 from .const import (
     CONF_HOME_COST_ENTITY,
@@ -32,7 +34,7 @@ from .const import (
     MONTH_START_TIME,
     RETRY_TIME,
 )
-from .public import PublicCharging
+from .public import KEEP_MONTHS, PublicCharging
 
 _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
@@ -77,6 +79,36 @@ class CleverCoordinator(DataUpdateCoordinator[CleverData]):
         )
         self._stored: CleverData | None = None
         self.public = PublicCharging(hass, entry.entry_id)
+        self.archive = MonthArchive(hass, entry.entry_id)
+        # The month shown by the "valgt måned" sensor. None follows the current month.
+        self._selected: str | None = None
+        self._selection_listeners: list[Callable[[], None]] = []
+
+    def months(self) -> list[str]:
+        """Months that can be browsed, oldest first: every month from the oldest with data."""
+        now = month_of(dt_util.now())
+        known = {previous_month(now), *self.archive.months, *(c.month for c in self.public.charges)}
+        oldest = min(m for m in known if m <= now)
+        out = [now]
+        while out[0] > oldest and len(out) < KEEP_MONTHS:
+            out.insert(0, previous_month(out[0]))
+        return out
+
+    @property
+    def selected_month(self) -> str:
+        now = month_of(dt_util.now())
+        return self._selected if self._selected in self.months() else now
+
+    @callback
+    def async_select_month(self, month: str) -> None:
+        self._selected = None if month == month_of(dt_util.now()) else month
+        for listener in list(self._selection_listeners):
+            listener()
+
+    @callback
+    def async_add_selection_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        self._selection_listeners.append(listener)
+        return lambda: self._selection_listeners.remove(listener)
 
     async def async_load_stored(self) -> None:
         """Last successful calculation, so a failed fetch after restart keeps the month's value.
@@ -84,6 +116,7 @@ class CleverCoordinator(DataUpdateCoordinator[CleverData]):
         Also loads the public charges entered by the user.
         """
         await self.public.async_load()
+        await self.archive.async_load()
         raw = await self._store.async_load()
         if not raw or raw.get("threshold") != self.threshold or raw.get("vat") != self.vat:
             return

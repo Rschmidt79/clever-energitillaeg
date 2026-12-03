@@ -62,6 +62,7 @@ async def async_setup_entry(
             ComparisonSensor(coordinator, energy_entities, kind, last)
             for kind in ("with", "without", "difference")
         )
+    entities.append(SelectedMonthSensor(coordinator, energy_entities))
     # Surcharges for sensors no longer selected are removed, not left as orphans.
     registry = er.async_get(hass)
     wanted = {e.unique_id for e in entities}
@@ -670,6 +671,25 @@ def money_value(hass: HomeAssistant, entity_id: str, last: bool) -> tuple[float 
         return None, "hjemmepris_utilgaengelig"
 
 
+def home_cost(
+    hass: HomeAssistant,
+    coordinator: CleverCoordinator,
+    home_entities: list[str],
+    home_kwh: float | None,
+    last: bool,
+) -> tuple[float | None, str | None]:
+    """What home charging costs without Clever, or None with the reason."""
+    if coordinator.home_cost_entity:
+        return money_value(hass, coordinator.home_cost_entity, last)
+    if not home_entities:
+        return 0.0, None  # no home charging is tracked
+    if coordinator.home_price is None:
+        return None, "hjemmepris_mangler"
+    if home_kwh is None:
+        return None, "energi_utilgaengelig"
+    return round(coordinator.home_price * home_kwh, 2), None
+
+
 class ComparisonSensor(TotalSurchargeSensor):
     """The month with Clever vs. without Clever, and the difference."""
 
@@ -695,17 +715,7 @@ class ComparisonSensor(TotalSurchargeSensor):
             self.async_on_remove(async_track_state_change_event(self.hass, [cost], self._tick))
 
     def _home_cost(self, home_kwh: float | None) -> tuple[float | None, str | None]:
-        """What home charging costs without Clever."""
-        coordinator = self.coordinator
-        if coordinator.home_cost_entity:
-            return money_value(self.hass, coordinator.home_cost_entity, self._last)
-        if not self._energy_entities:
-            return 0.0, None  # no home charging is tracked
-        if coordinator.home_price is None:
-            return None, "hjemmepris_mangler"
-        if home_kwh is None:
-            return None, "energi_utilgaengelig"
-        return round(coordinator.home_price * home_kwh, 2), None
+        return home_cost(self.hass, self.coordinator, self._energy_entities, home_kwh, self._last)
 
     def _comparison(self) -> tuple[float | None, dict[str, Any]]:
         surcharge, info = TotalSurchargeSensor._value(self)
@@ -760,3 +770,198 @@ def month_rate(coordinator: CleverCoordinator, month: str) -> float | None:
     if res is None or res.month != month:
         return None
     return res.rate
+
+
+MONTH_NAMES = (
+    "januar",
+    "februar",
+    "marts",
+    "april",
+    "maj",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "december",
+)
+
+
+def month_name(month: str) -> str:
+    year, mon = month.split("-")
+    return f"{MONTH_NAMES[int(mon) - 1]} {year}"
+
+
+def month_summary(
+    hass: HomeAssistant, coordinator: CleverCoordinator, energy_entities: list[str], month: str
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Everything about one month, and the record to archive when it is a complete last month.
+
+    This and last month are calculated live like the other sensors. Older months use the archived
+    rate and home charging; public charging is always read from the entered charges.
+    """
+    now_month = month_of(dt_util.now())
+    home = [e for e in energy_entities if not e.startswith(f"sensor.{DOMAIN}_")]
+    public = coordinator.public
+    subscription = coordinator.subscription
+    source = coordinator.home_cost_entity or (
+        None if coordinator.home_price is None else "fast kr./kWh"
+    )
+    record: dict[str, Any] | None = None
+    reason: str | None = None
+    if month in (now_month, previous_month(now_month)):
+        last = month != now_month
+        data = coordinator.data
+        res = (data.previous if last else data.result) if data else None
+        if res is not None and res.month != month:
+            res = None
+        parts: dict[str, float | None] = {
+            e: last_month_kwh(hass, e) if last else current_kwh(hass, e)[0] for e in home
+        }
+        known = [v for v in parts.values() if v is not None]
+        home_kwh = None if len(known) != len(parts) else round(sum(known), 3)
+        cost, reason = home_cost(hass, coordinator, home, home_kwh, last)
+        rate = res.rate if res else None
+        raw_rate = res.raw_rate if res else None
+        national = res.national_average if res else None
+        days = res.days if res else []
+        threshold = coordinator.threshold
+        kind = "sidste" if last else "indevaerende"
+        if last and rate is not None and home_kwh is not None:
+            record = {
+                "sats": rate,
+                "sats_raa": raw_rate,
+                "grundsats": threshold,
+                "landsgennemsnit": national,
+                "dage": days,
+                "energi_kwh_dele": parts,
+                "hjemme_kwh": home_kwh,
+                "hjemmeladning_pris": cost,
+                "hjemmeladning_kilde": source,
+                "abonnement": subscription,
+            }
+    else:
+        kind = "arkiv"
+        rec = coordinator.archive.months.get(month) or {}
+        rate, raw_rate = rec.get("sats"), rec.get("sats_raa")
+        national, days = rec.get("landsgennemsnit"), rec.get("dage") or []
+        parts, home_kwh = rec.get("energi_kwh_dele") or {}, rec.get("hjemme_kwh")
+        cost, source = rec.get("hjemmeladning_pris"), rec.get("hjemmeladning_kilde")
+        subscription = rec.get("abonnement", subscription)
+        threshold = rec.get("grundsats", coordinator.threshold)
+        if not rec:
+            reason = "maaned_ikke_gemt"
+        elif cost is None:
+            reason = "hjemmepris_utilgaengelig"
+
+    dc_kwh = public.kwh(month)
+    dc_without = public.cost_without(month, coordinator.public_price)
+    dc_clever = None if rate is None else round(rate * dc_kwh, 2)
+    dc_saving = (
+        None if dc_clever is None or dc_without is None else round(dc_without - dc_clever, 2)
+    )
+    kwh = None if home_kwh is None else round(home_kwh + dc_kwh, 3)
+    surcharge = None if rate is None or kwh is None else round(rate * kwh, 2)
+    with_clever = None if surcharge is None else round(subscription + surcharge, 2)
+    if dc_without is None and reason is None:
+        reason = "dc_pris_mangler"
+    without = None if cost is None or dc_without is None else round(cost + dc_without, 2)
+    diff = None if with_clever is None or without is None else round(without - with_clever, 2)
+    summary = {
+        "maaned": month,
+        "maaned_navn": month_name(month),
+        "type": kind,
+        "foreloebig": kind == "indevaerende",
+        "sats": rate,
+        "sats_raa": raw_rate,
+        "grundsats": threshold,
+        "landsgennemsnit": national,
+        "energi_kwh": kwh,
+        "energitillaeg": surcharge,
+        "hjemme_kwh": home_kwh,
+        "hjemme_energitillaeg": (
+            None if rate is None or home_kwh is None else round(rate * home_kwh, 2)
+        ),
+        "energi_kwh_dele": parts,
+        "hjemmeladning_pris": cost,
+        "hjemmeladning_kilde": source,
+        "offentlig_kwh": dc_kwh,
+        "offentlig_betalt": public.paid(month),
+        "offentlig_uden_clever": dc_without,
+        "offentlig_energitillaeg": dc_clever,
+        "offentlig_besparelse_med_clever": dc_saving,
+        "abonnement": subscription,
+        "med_clever": with_clever,
+        "uden_clever": without,
+        "forskel": diff,
+        "billigst": None if diff is None else ("Clever" if diff > 0 else "Uden Clever"),
+        "mangler": reason,
+        "ladninger": [
+            {"id": c.id, "dato": c.dato, "kwh": c.kwh, "pris": c.pris, "note": c.note}
+            for c in public.for_month(month)
+        ],
+        "dage": days,
+    }
+    return summary, record
+
+
+class SelectedMonthSensor(PublicEntity):
+    """The month chosen with the month picker: rate, daily series, home and public charging.
+
+    One sensor for dashboards that browse the months instead of showing a card per month. It also
+    copies last month to the archive while its figures are available.
+    """
+
+    _attr_icon = "mdi:calendar-month"
+    _unrecorded_attributes = frozenset({"dage", "ladninger", "maaneder", "energi_kwh_dele"})
+
+    def __init__(self, coordinator: CleverCoordinator, energy_entities: list[str]) -> None:
+        super().__init__(coordinator, "selected_month")
+        self._energy_entities = energy_entities
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        coordinator = self.coordinator
+        self.async_on_remove(coordinator.async_add_selection_listener(self.async_write_ha_state))
+        self.async_on_remove(coordinator.archive.async_add_listener(self.async_write_ha_state))
+        watched = [e for e in (*self._energy_entities, coordinator.home_cost_entity) if e]
+        if watched:
+            self.async_on_remove(async_track_state_change_event(self.hass, watched, self._tick))
+        self._archive_last_month()
+
+    @callback
+    def _archive_last_month(self) -> None:
+        last_month = previous_month(month_of(dt_util.now()))
+        _, record = month_summary(self.hass, self.coordinator, self._energy_entities, last_month)
+        if record is not None:
+            self.coordinator.archive.async_put(last_month, record)
+
+    @callback
+    def _tick(self, _now: Any) -> None:
+        self._archive_last_month()
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._archive_last_month()
+        super()._handle_coordinator_update()
+
+    @property
+    def available(self) -> bool:
+        return True  # public charging and archived months do not depend on Energinet
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.selected_month
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        month = self.coordinator.selected_month
+        months = self.coordinator.months()
+        summary, _ = month_summary(self.hass, self.coordinator, self._energy_entities, month)
+        return summary | {
+            "maaneder": months,
+            "er_nyeste": month == months[-1],
+            "er_aeldste": month == months[0],
+        }

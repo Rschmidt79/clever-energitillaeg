@@ -63,6 +63,8 @@ OBJECT_IDS = {
     "form_undo": "fortryd_seneste_dc_ladning",
     "total_surcharge": "foreloebigt_energitillaeg_i_alt",
     "total_last_month_surcharge": "energitillaeg_sidste_maaned_i_alt",
+    "selected_month": "valgt_maaned",
+    "month": "maaned",
 }
 SURCHARGE_OBJECT_ID = "foreloebigt_energitillaeg"  # + "_" + the energy sensor's object id
 

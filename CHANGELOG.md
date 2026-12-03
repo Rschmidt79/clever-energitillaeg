@@ -1,5 +1,13 @@
 # Ændringer
 
+## 0.6.0 – 2026-12-03
+
+- Bladr mellem månederne på ét kort: ny vælger `select.clever_energitillaeg_maaned` og ny sensor `sensor.clever_energitillaeg_valgt_maaned`, der viser den valgte måneds sats, dagsserie (`dage`), hjemmeladning, offentlig ladning (`ladninger`) og regnestykket med og uden Clever.
+- Afsluttede måneder gemmes (op til 13), så de kan ses, efter at de ikke længere er "sidste måned". Sats og hjemmeladning gemmes, mens de er tilgængelige; offentlige ladninger læses altid fra de indtastede ladninger, så senere rettelser tæller med.
+- Vælgeren står på indeværende måned efter genstart og følger kalenderen, når nyeste måned er valgt.
+- Måneder fra før 0.6.0 har kun offentlig ladning (sats og hjemmeladning blev ikke gemt).
+- README: kort-eksempel med pile til at bladre.
+
 ## 0.5.0 – 2026-11-09
 
 - Virker også den anden vej: har du Clever, kan du tilføje offentlig ladning uden pris. "Uden Clever" regner den med den nye indstilling *Alternativ pris for offentlig ladning* (kr./kWh). Ladninger med pris (kvittering) bruger stadig kvitteringens beløb.

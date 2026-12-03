@@ -118,6 +118,9 @@
       },
       "comparison_difference_last_month": {
         "name": "Forskel med Clever sidste måned"
+      },
+      "selected_month": {
+        "name": "Valgt måned"
       }
     },
     "date": {
@@ -144,6 +147,11 @@
       },
       "form_undo": {
         "name": "Fortryd seneste DC-ladning"
+      }
+    },
+    "select": {
+      "month": {
+        "name": "Måned"
       }
     }
   },

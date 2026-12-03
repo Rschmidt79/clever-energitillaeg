@@ -136,6 +136,36 @@ Et almindeligt entitetskort, der ikke kræver ekstra frontend-kort:
     {% else %}Ingen ladninger denne måned.{% endfor %}
 ```
 
+### Bladr mellem månederne
+
+`select.clever_energitillaeg_maaned` vælger en måned (ældste først, op til 13 måneder), og `sensor.clever_energitillaeg_valgt_maaned` viser den valgte måned: `sats`, `landsgennemsnit`, `dage`, `hjemme_kwh`, `hjemme_energitillaeg`, `hjemmeladning_pris`, `offentlig_kwh`, `offentlig_betalt`, `offentlig_energitillaeg`, `ladninger`, `med_clever`, `uden_clever`, `forskel`, `billigst`, samt `er_nyeste`/`er_aeldste` til pilene. Så kan ét kort vise alle måneder i stedet for et kort pr. måned.
+
+Pile til at bladre (to knapper, der kalder `select.select_previous` og `select.select_next`):
+
+```yaml
+type: horizontal-stack
+cards:
+  - type: button
+    icon: mdi:chevron-left
+    tap_action:
+      action: perform-action
+      perform_action: select.select_previous
+      target: {entity_id: select.clever_energitillaeg_maaned}
+      data: {cycle: false}
+  - type: entity
+    entity: sensor.clever_energitillaeg_valgt_maaned
+    attribute: maaned_navn
+  - type: button
+    icon: mdi:chevron-right
+    tap_action:
+      action: perform-action
+      perform_action: select.select_next
+      target: {entity_id: select.clever_energitillaeg_maaned}
+      data: {cycle: false}
+```
+
+Afsluttede måneder gemmes fra 0.6.0. For ældre måneder kendes kun de offentlige ladninger, du har tastet ind. Vælgeren står på indeværende måned efter genstart.
+
 ### Dag for dag
 
 Attributten `dage` indeholder én post pr. dag, der indgår:

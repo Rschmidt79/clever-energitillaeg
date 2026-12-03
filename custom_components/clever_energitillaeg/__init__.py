@@ -34,7 +34,14 @@ from .const import (
 from .coordinator import CleverCoordinator
 from .public import PublicCharge
 
-PLATFORMS = [Platform.BUTTON, Platform.DATE, Platform.NUMBER, Platform.SENSOR, Platform.TEXT]
+PLATFORMS = [
+    Platform.BUTTON,
+    Platform.DATE,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.TEXT,
+]
 type CleverConfigEntry = ConfigEntry[CleverCoordinator]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
